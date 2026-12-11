@@ -11628,7 +11628,12 @@ expand_expr_real_1 (tree exp, rtx target, machine_mode tmode,
      locations that could be exposed to ABI boundaries (when loading from
      objects in memory, or function arguments, return value).  Because we
      internally extend after arithmetic operations, we can avoid doing that
-     when reading from SSA_NAMEs of vars.  */
+     when reading from SSA_NAMEs of vars.
+     The same is needed whenever the bits of some other object are
+     reinterpreted as _BitInt without going through memory, i.e. for
+     VIEW_CONVERT_EXPR and for references to parts of objects which live
+     in registers, because the bits which are padding bits in the _BitInt
+     type can be value bits of the other type.  */
 #define EXTEND_BITINT(expr) \
   ((BITINT_TYPE_P (type)						\
     && !bitint_extended							\
@@ -12811,6 +12816,24 @@ expand_expr_real_1 (tree exp, rtx target, machine_mode tmode,
 		PUT_MODE (op0, BLKmode);
 	      }
 
+	    /* If BITSIZE is larger than the precision of a _BitInt type,
+	       e.g. when reading a non-bit-field member of an aggregate
+	       which lives in a register, the bits extracted above include
+	       the padding bits.  Otherwise the extraction has already
+	       extended the value from BITSIZE bits.  */
+	    if (BITINT_TYPE_P (type)
+		&& maybe_gt (bitsize, TYPE_PRECISION (type)))
+	      {
+		rtx ext = EXTEND_BITINT (op0);
+		/* extract_bit_field can store the extracted bits into
+		   TARGET and tell the caller through *ALT_RTL that the
+		   value is already there.  That isn't true for the
+		   extended value.  */
+		if (ext != op0 && alt_rtl)
+		  *alt_rtl = NULL_RTX;
+		op0 = ext;
+	      }
+
 	    return op0;
 	  }
 
@@ -13084,7 +13107,7 @@ expand_expr_real_1 (tree exp, rtx target, machine_mode tmode,
 		  /* Nor can the insn generator.  */
 		  rtx_insn *insn = GEN_FCN (icode) (reg, op0);
 		  emit_insn (insn);
-		  return reg;
+		  return EXTEND_BITINT (reg);
 		}
 	      else if (STRICT_ALIGNMENT)
 		{
@@ -13118,7 +13141,9 @@ expand_expr_real_1 (tree exp, rtx target, machine_mode tmode,
 	  op0 = adjust_address (op0, mode, 0);
 	}
 
-      return op0;
+      /* The operand has been just reinterpreted in a different type, so
+	 for _BitInt the padding bits can contain anything.  */
+      return EXTEND_BITINT (op0);
 
     case MODIFY_EXPR:
       {
